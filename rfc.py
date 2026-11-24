@@ -110,7 +110,37 @@ def _call(fm: str, inner: str, _recovered: bool = False) -> str:
         return _call(fm, inner, _recovered=True)
 
 
+# A deactivated ICF node is not an expired session. Measured 24-Nov-2026: PM1
+# answered /sap/bc/soap/rfc with HTTP 403 "Logon Error Message / Service cannot be
+# reached / service is not available" while OData on the very same cookie worked.
+# The old keyword test saw "Logon" in the title, called it a lapsed session, launched
+# a browser refresh, and then every call for the next minute died on the refresh
+# cooldown -- so the connector looked permanently "expired". Remember the verdict for
+# a few minutes so each tool call does not pay a round trip to learn it again.
+_SERVICE_OFF_MARKERS = ("service cannot be reached", "service is not available",
+                        "corresponding service is not available")
+_UNAVAILABLE_TTL = 300.0
+_unavailable: tuple[float, str] | None = None
+
+
+def _service_off(r) -> bool:
+    if r.status_code not in (403, 404, 503):
+        return False
+    low = r.text[:6000].lower()
+    return any(m in low for m in _SERVICE_OFF_MARKERS)
+
+
+def available() -> bool:
+    """False while the endpoint is known to be switched off (cached verdict)."""
+    import time
+    return not (_unavailable and time.time() - _unavailable[0] < _UNAVAILABLE_TTL)
+
+
 def _call_once(fm: str, inner: str) -> str:
+    global _unavailable
+    import time
+    if _unavailable and time.time() - _unavailable[0] < _UNAVAILABLE_TTL:
+        raise RfcUnavailable(_unavailable[1])
     if fm not in _ALLOWED:
         raise ValueError(
             f"{fm} is not on the RFC allowlist {sorted(_ALLOWED)}. This transport is "
@@ -121,6 +151,13 @@ def _call_once(fm: str, inner: str) -> str:
     r = http.post(ENDPOINT, content=_envelope(fm, inner),
                   headers={"Content-Type": "text/xml; charset=utf-8",
                            "SOAPAction": f'"urn:sap-com:document:sap:rfc:functions:{fm}"'})
+    if _service_off(r):
+        msg = (f"{ENDPOINT} is switched off on this system (HTTP {r.status_code}: ICF "
+               "'service is not available'). The session itself is fine -- OData still "
+               "works. Table reads, status history, document flow and text inventory need "
+               "Basis to reactivate the SICF node; OData-backed tools keep working.")
+        _unavailable = (time.time(), msg)
+        raise RfcUnavailable(msg)
     if "text/html" in r.headers.get("content-type", "").lower():
         # HTML from the SOAP endpoint is either the SAML login page (session gone)
         # or an ICF error page (the call itself failed). Telling them apart matters:

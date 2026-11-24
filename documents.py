@@ -44,10 +44,42 @@ def _nodash(g: str) -> str:
     return (g or "").replace("-", "").upper()
 
 
+# Types tried, in order, when the document table is unreadable (RFC endpoint off)
+# and the caller did not say which type a reference is.
+_ODATA_PROBE_TYPES = ("ZMMJ", "ZMCR", "S1IT", "S1BR", "S1MJ", "S1CG", "S1DM", "S1TM",
+                      "ZMHF", "ZMSG", "S1HF", "S1MT", "S1CR", "S1RK")
+
+
+def _resolve_odata(ref: str, process_type: str = "") -> dict:
+    """Header without RFC: ask WORKSPACESET type by type and keep only an exact hit.
+    The gateway may ignore an ObjectId filter and hand back page one, so every
+    candidate row is checked against the reference before it is trusted."""
+    types = (process_type,) if process_type else _ODATA_PROBE_TYPES
+    want = _nodash(ref) if _GUID_RE.match(ref.replace("-", "")) else ref
+    for pt in types:
+        hdr = get_workspace(ref, pt)
+        if not hdr:
+            continue
+        if hdr.get("ObjectId") == want or _nodash(hdr.get("Guid", "")) == want:
+            return hdr
+    raise SolmanError(f"{ref}: not found through WORKSPACESET for {', '.join(types)} "
+                      "(the RFC table route is unavailable, and WORKSPACESET only finds "
+                      "recently changed documents by ObjectId -- pass process_type or a GUID)")
+
+
 def _resolve(ref: str, process_type: str = "") -> dict:
     """Header for an ObjectId or GUID. Process type is needed for an ObjectId
     lookup only when the caller does not know it; then the document table tells us."""
     ref = ref.strip()
+    if not rfc.available():
+        return _resolve_odata(ref, process_type)
+    try:
+        return _resolve_rfc(ref, process_type)
+    except rfc.RfcUnavailable:
+        return _resolve_odata(ref, process_type)
+
+
+def _resolve_rfc(ref: str, process_type: str = "") -> dict:
     if _GUID_RE.match(ref.replace("-", "")) and not process_type:
         hit = rfc.read_table("CRMD_ORDERADM_H", ["OBJECT_ID", "PROCESS_TYPE"],
                              where=f"GUID = '{_nodash(ref)}'", rowcount=1)
@@ -85,7 +117,10 @@ def _guid_for(ref: str, process_type: str) -> str | None:
             "REQUIREMENTSet", {"$filter": f"RequirementId eq '{rfc._sql(ref)}'"})
         if rows and rows[0].get("RequirementGuid"):
             return _nodash(rows[0]["RequirementGuid"])
-    g = _guid_via_tables(ref, process_type)          # reliable for every type and age
+    try:
+        g = _guid_via_tables(ref, process_type)      # reliable for every type and age
+    except rfc.RfcUnavailable:
+        g = None
     if g:
         return g
     hit = get_workspace(ref, process_type)           # last resort: recent documents only
@@ -169,10 +204,16 @@ def bp_names(partner_nos: list[str]) -> dict[str, str]:
     if not nos:
         return {}
     out: dict[str, str] = {}
+    if not rfc.available():
+        return out                    # names need BUT000 via RFC; numbers still shown
     for i in range(0, len(nos), 8):   # keep the WHERE under a few OPTIONS rows
         where = " OR ".join(f"PARTNER = '{n.zfill(10)}'" for n in nos[i:i + 8])
-        for r in rfc.read_table("BUT000", ["PARTNER", "NAME_FIRST", "NAME_LAST", "NAME_ORG1", "TYPE"],
-                                where=where, rowcount=50):
+        try:
+            rows = rfc.read_table("BUT000", ["PARTNER", "NAME_FIRST", "NAME_LAST", "NAME_ORG1", "TYPE"],
+                                  where=where, rowcount=50)
+        except rfc.RfcUnavailable:
+            return out
+        for r in rows:
             name = (f"{r['NAME_FIRST']} {r['NAME_LAST']}".strip() if r["TYPE"] == "1"
                     else r["NAME_ORG1"] or f"{r['NAME_FIRST']} {r['NAME_LAST']}".strip())
             out[r["PARTNER"].lstrip("0")] = name
