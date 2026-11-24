@@ -350,3 +350,70 @@ if __name__ == "__main__":
         except Exception as e:  # noqa: BLE001
             print(f"  FAIL {fn.__name__}: {type(e).__name__}: {e}")
     print(f"\n{passed}/{len(fns)} passed")
+
+
+# --- lists: OData enumeration that replaces RFC table reads ------------------
+
+class _FakeListClient:
+    def __init__(self, rows): self.rows, self.calls = rows, []
+    def results(self, path, params=None):
+        self.calls.append((path, dict(params or {})))
+        return self.rows
+
+
+def _lists_with(monkeypatch, rows, rfc_up=False):
+    import lists, rfc
+    fake = _FakeListClient(rows)
+    monkeypatch.setattr(lists, "client_for", lambda service: fake)
+    monkeypatch.setattr(rfc, "available", lambda: rfc_up)
+    return lists, fake
+
+
+def test_lists_filter_uppercases_title_and_selects_fields(monkeypatch):
+    lists, fake = _lists_with(monkeypatch, [])
+    lists.documents("S1IT", description_like="gmr6 o'x", object_id_like="2000")
+    path, params = fake.calls[0]
+    assert path == "WorkPackageDetailsSet"
+    assert params["$filter"] == "substringof('GMR6 O''X',WpTitleUc) and startswith(WpId,'2000')"
+    assert "WpId" in params["$select"] and "ProcessType" in params["$select"]
+
+
+def test_lists_requirement_never_selects_process_type(monkeypatch):
+    lists, fake = _lists_with(monkeypatch, [])
+    lists.documents("S1BR")
+    assert "ProcessType" not in fake.calls[0][1]["$select"]
+
+
+def test_lists_dedupes_and_converts_dates(monkeypatch):
+    row = {"WpId": "2000000001", "WpGuid": "AB-CD", "WpTitle": "T", "DetailStatusText": "Scoping",
+           "ProcessType": "S1IT", "CreatedAt": "/Date(0)/", "ChangedOn": ""}
+    lists, _ = _lists_with(monkeypatch, [row, dict(row)])
+    out = lists.documents("S1IT")
+    assert len(out) == 1
+    assert out[0]["guid"] == "ABCD" and out[0]["created_at"] == "1970-01-01T00:00:00Z"
+
+
+def test_lists_work_item_type_filtered_client_side(monkeypatch):
+    rows = [{"WiId": "3", "WiTitle": "a", "ProcessTypeId": "S1MJ"},
+            {"WiId": "4", "WiTitle": "b", "ProcessTypeId": "S1CG"}]
+    lists, _ = _lists_with(monkeypatch, rows)
+    assert [d["id"] for d in lists.documents("S1CG")] == ["4"]
+
+
+def test_lists_uncovered_type_says_rfc_is_gone(monkeypatch):
+    import pytest, rfc
+    lists, fake = _lists_with(monkeypatch, [])
+    with pytest.raises(rfc.RfcUnavailable) as e:
+        lists.documents("ZMCR")
+    assert "INC0829498" in str(e.value) and not fake.calls
+
+
+def test_lists_blank_type_falls_back_when_rfc_call_fails(monkeypatch):
+    import rfc
+    lists, fake = _lists_with(monkeypatch, [], rfc_up=True)
+    def boom(*a, **k): raise rfc.RfcUnavailable("off")
+    monkeypatch.setattr(rfc, "documents", boom)
+    monkeypatch.setattr(rfc, "inventory", boom)
+    assert lists.documents(description_like="x") == []
+    assert len(fake.calls) == len(lists.SOURCES)
+    assert lists.inventory("x")["source"] == "odata"

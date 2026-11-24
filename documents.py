@@ -331,7 +331,8 @@ def describe(ref: str, process_type: str = "", include_history: bool = True,
 def find(process_type: str = "", text: str = "", max_rows: int = 500) -> list[dict]:
     """Complete enumeration by type and title substring — defects, changes, RFCs,
     incidents, anything. See rfc.documents for why OData cannot do this."""
-    return rfc.documents(process_type=process_type, description_like=text, max_rows=max_rows)
+    import lists
+    return lists.documents(process_type=process_type, description_like=text, max_rows=max_rows)
 
 
 def actions(ref: str, process_type: str = "") -> list[dict]:

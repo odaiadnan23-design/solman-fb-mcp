@@ -21,6 +21,7 @@ import charm
 import defects
 import documents as docs
 import hardening
+import lists
 import rfc
 import structures
 import requirements as rq
@@ -781,20 +782,23 @@ def list_object_types() -> str:
 @mcp.tool()
 def find_documents(process_type: str = "", description_like: str = "",
                    object_id_like: str = "", max_rows: int = 2000) -> str:
-    """Enumerate one-order documents of ANY type — the read the OData gateway cannot do.
+    """Enumerate one-order documents by type, title substring or id prefix.
 
-    The gateway ignores $filter on key fields, repeats page one on $skip and caps
-    $top at 100, so "every work package on this release" is unanswerable through it.
-    This reads CRMD_ORDERADM_H directly and is complete.
+    Focused Build types (S1IT work package, S1BR requirement, S1MJ/S1CG work item,
+    S1TM defect correction) are read through the Solution Readiness OData services:
+    complete, filtered on the server, with status, GUID and created/changed data.
 
         find_documents(process_type="S1IT", description_like="GMR6")
-        find_documents(process_type="S1DM")            # every defect
-        find_documents(object_id_like="20000077")      # a number range
+        find_documents(process_type="S1BR", object_id_like="10000470")
+
+    Other types (defects S1DM, ChaRM ZMCR/ZMMJ, incidents) need the RFC path, which
+    Basis switched off on PM1 in Nov-2026 - those calls return RFC UNAVAILABLE.
+    With no process_type and RFC off, only the Focused Build types are searched.
 
     Use it to build an audit population, and to cross-check any population derived
-    from requirement assignments — those can only find packages that HAVE a
+    from requirement assignments - those can only find packages that HAVE a
     requirement, which is the wrong blind spot for an audit."""
-    return _wrap(rfc.documents, process_type, description_like, object_id_like, max_rows)
+    return _wrap(lists.documents, process_type, description_like, object_id_like, max_rows)
 
 
 @mcp.tool()
@@ -803,8 +807,9 @@ def release_inventory(description_like: str = "") -> str:
 
     The one call that answers "what exists for this release, across requirements,
     work packages, work items, defects and changes" — where a release audit should
-    start."""
-    return _wrap(rfc.inventory, description_like)
+    start. With RFC off it counts the Focused Build types only and says so in
+    "coverage"."""
+    return _wrap(lists.inventory, description_like)
 
 
 @mcp.tool()
