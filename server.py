@@ -27,6 +27,7 @@ import structures
 import requirements as rq
 import scout as sct
 import soldoc as sd
+import soldoc_write as sdw
 import solutions as sol
 import sqlcache as sqc
 import testsuite as tst
@@ -406,6 +407,64 @@ def soldoc_browse(parent_element_id: str = "", branch_id: str = "",
 def soldoc_get_element(element_id: str, branch_id: str = "", solution: str = "") -> str:
     """Read a single SolDoc tree node (incl. full path) by element id. solution accepts a name/id."""
     return _wrap(lambda: sd.get_element(element_id, _branch_for(solution, branch_id)))
+
+
+# --- Solution Documentation WRITES (Process Management API) ---------------
+@mcp.tool()
+def soldoc_pm_branches(solution_id: str = "") -> str:
+    """Branches as the Process Management API sees them, with IsChangeCtrlEnabled (needs a
+    change document to write) and IsDataExchangeEnabled (accepts API writes at all)."""
+    return _wrap(sdw.branches, solution_id)
+
+
+@mcp.tool()
+def soldoc_change_documents(branch_id: str) -> str:
+    """Change documents this user may write a change-controlled branch under."""
+    return _wrap(sdw.change_documents, branch_id)
+
+
+@mcp.tool()
+def soldoc_find_nodes(branch_id: str, name_prefix: str, obj_type: str = "", max_age_s: int = 3600) -> str:
+    """Find SolDoc nodes by name prefix in a branch's full export (incl. library originals,
+    folders, PROC, PROCSTEP, REF_PROCSTEP), with parent, reference and the T-codes on each
+    step. The export is ~200 MB / ~6 min for a large Design branch and is cached for max_age_s."""
+    return _wrap(sdw.find_nodes, branch_id, name_prefix, obj_type, max_age_s)
+
+
+@mcp.tool()
+def soldoc_export_bph(branch_id: str, l1_prefixes: str = "", path_contains: str = "", out_dir: str = "",
+                      max_age_s: int = 86400) -> str:
+    """READ-ONLY. Export a branch's whole business process hierarchy to files in one pass:
+    every L3 (PROC / REF_PROC) with its L2/L1 path, BPMN diagram(s), document count, and
+    every L4 step and step-level interface in order, with RICEFW ids (from names and the
+    ZWRICEF_ID attribute on steps and configuration units), T-codes and how many L3s share
+    each library step. Writes bph_steps_*.csv, bph_l3_*.csv, bph_ricefw_*.csv and
+    bph_summary_*.json to out_dir (default: the pm-cache bph-exports folder) and returns the
+    summary with the file paths. l1_prefixes is a comma list of L3 code prefixes (e.g.
+    "P10,P11"); empty = all L3s. path_contains keeps only L3s whose folder path contains the
+    text (case-insensitive), e.g. one top folder when a branch also holds a template copy;
+    the summary's l3_by_root shows which roots exist. Uses the cached Process Management branch export if it is
+    younger than max_age_s (0 forces a fresh download, ~6 min for a large branch)."""
+    import soldoc_export as sdx
+    return _wrap(sdx.export_bph, branch_id, [p for p in l1_prefixes.split(",") if p.strip()],
+                 out_dir, max_age_s, path_contains=path_contains)
+
+
+@mcp.tool()
+def soldoc_create_steps(branch_id: str, steps: list[dict], dry_run: bool = True,
+                        change_document_id: str = "") -> str:
+    """CREATE library process steps with transaction executables and reference them into
+    processes (L3), through SAP's Process Management API (BranchContentImporter).
+
+    steps: [{"description": "S10.01.01.05_Post Example Step (T)", "tcodes": ["FB01"],
+             "library_folder": "S10.01.01-Example Library Folder", "processes": ["P10.01.0101"]}]
+    The T-code's executable original must already exist in the executable library. Refuses a
+    duplicate step name, an ambiguous folder/process, or a node missing a mandatory attribute
+    (the importer drops those silently and still answers 204). dry_run=True (default) builds
+    and returns the payload summary without writing; a real run re-exports the branch first,
+    writes one step per import, and verifies each by an independent RFC read of SMUD_NODE.
+    Blocked by SOLMAN_READONLY; journalled as PM-IMPORT."""
+    return _wrap(sdw.create_steps, branch_id, steps, dry_run, change_document_id)
 
 
 @mcp.tool()
